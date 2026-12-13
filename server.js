@@ -4,10 +4,10 @@ const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
-const Database = require('better-sqlite3');
 
 const PORT = Number(process.env.PORT) || 3000;
-const DB_FILE = process.env.DB_FILE || path.join(__dirname, 'data', 'ranking.db');
+const DATA_DIR = path.join(__dirname, 'data');
+const DATA_FILE = path.join(DATA_DIR, 'ranking.json');
 const TOP_N = 20;
 
 const MATCH_SECONDS = 60;
@@ -25,29 +25,27 @@ const TICKET_TTL_MS = 10 * 60 * 1000;
 const FISHERMEN = new Set(['Pedro', 'Tiago', 'João', 'André']);
 const USERNAME_RE = /^[\p{L}\p{N} _-]{1,16}$/u;
 
-fs.mkdirSync(path.dirname(DB_FILE), { recursive: true });
-const db = new Database(DB_FILE);
-db.pragma('journal_mode = WAL');
-db.exec(`
-  CREATE TABLE IF NOT EXISTS scores (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    username TEXT NOT NULL,
-    fisherman TEXT NOT NULL,
-    score INTEGER NOT NULL,
-    catches INTEGER NOT NULL,
-    created_at TEXT NOT NULL
-  );
-  CREATE INDEX IF NOT EXISTS idx_scores_rank ON scores (score DESC, created_at ASC);
-`);
+// ---- Ranking guardado em arquivo JSON (sem compilação) ----
+fs.mkdirSync(DATA_DIR, { recursive: true });
+let scores = [];
+try {
+  scores = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+} catch (e) {
+  scores = [];
+}
 
-const insertScore = db.prepare(
-  'INSERT INTO scores (username, fisherman, score, catches, created_at) VALUES (?, ?, ?, ?, ?)'
-);
-const topScores = db.prepare(
-  'SELECT username, fisherman, score, created_at FROM scores ORDER BY score DESC, created_at ASC LIMIT ?'
-);
-const countAbove = db.prepare('SELECT COUNT(*) AS n FROM scores WHERE score > ?');
+function saveScores() {
+  fs.writeFileSync(DATA_FILE, JSON.stringify(scores));
+}
 
+function getTop() {
+  return [...scores]
+    .sort((a, b) => b.score - a.score || a.created_at.localeCompare(b.created_at))
+    .slice(0, TOP_N)
+    .map(({ username, fisherman, score, created_at }) => ({ username, fisherman, score, created_at }));
+}
+
+// ---- Tickets de partida ----
 const tickets = new Map();
 function newTicket() {
   const id = crypto.randomBytes(24).toString('hex');
@@ -55,6 +53,7 @@ function newTicket() {
   return id;
 }
 
+// ---- Limite de requisições por IP ----
 const hits = new Map();
 function rateLimited(ip, max = 30, windowMs = 60 * 1000) {
   const now = Date.now();
@@ -70,13 +69,14 @@ setInterval(() => {
   for (const [ip, arr] of hits) if (arr.every((t) => now - t > 60 * 1000)) hits.delete(ip);
 }, 60 * 1000).unref();
 
+// ---- Ranking ao vivo (SSE) ----
 const streamClients = new Set();
-function getTop() { return topScores.all(TOP_N); }
 function broadcastRanking() {
   const payload = `data: ${JSON.stringify(getTop())}\n\n`;
   for (const res of streamClients) res.write(payload);
 }
 
+// ---- App ----
 const app = express();
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -107,9 +107,11 @@ app.post('/api/match/finish', (req, res) => {
   if (!Number.isInteger(catches) || catches < 0 || catches > MAX_CATCHES) return fail('Quantidade de peixes inválida.');
   if (score > catches * MAX_PER_CATCH) return fail('Pontuação inválida.');
 
-  insertScore.run(name, fisherman, score, catches, new Date().toISOString());
+  scores.push({ username: name, fisherman, score, catches, created_at: new Date().toISOString() });
+  saveScores();
   broadcastRanking();
-  const position = countAbove.get(score).n + 1;
+
+  const position = scores.filter((s) => s.score > score).length + 1;
   res.json({ ok: true, position });
 });
 
