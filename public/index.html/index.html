@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pescaria Milagrosa</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: #120818; color: #fff;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    user-select: none; -webkit-user-select: none; -webkit-tap-highlight-color: transparent;
+  }
+  canvas {
+    position: fixed; left: 0; top: 0; display: block; touch-action: none;
+  }
+  .scan {
+    position: fixed; inset: 0; pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(0,0,0,.14) 0 1px, transparent 1px 3px);
+  }
+  .overlay {
+    position: fixed; inset: 0; overflow-y: auto;
+    display: flex; flex-direction: column; align-items: center; gap: 14px;
+    padding: max(20px, env(safe-area-inset-top)) 16px max(30px, env(safe-area-inset-bottom));
+    background: rgba(14, 6, 22, .8);
+  }
+  .hidden { display: none !important; }
+  .title {
+    font-family: "Press Start 2P", monospace; font-size: clamp(20px, 6vw, 40px);
+    color: #ffd54a; text-shadow: 3px 3px 0 #c2410c; text-align: center; line-height: 1.4; margin: 8px 0;
+  }
+  .title.small { font-size: clamp(16px, 4.5vw, 26px); }
+  .lbl {
+    font-family: "Press Start 2P", monospace; font-size: 10px; color: #ffe9c7; text-align: center; line-height: 1.6;
+  }
+  input#name {
+    width: min(90vw, 360px); padding: 12px; font-size: 16px; text-align: center;
+    background: #fff8e7; color: #1b0f1f; border: 3px solid #ffd54a; border-radius: 6px; outline: none;
+  }
+  .fishermen {
+    display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; width: min(90vw, 360px);
+  }
+  .fbtn {
+    padding: 12px 8px; background: #2a1640; color: #fff; border: 3px solid #6b4f8a; border-radius: 6px;
+    font-family: "Press Start 2P", monospace; font-size: 11px; cursor: pointer; text-align: center;
+  }
+  .fbtn.sel { border-color: #ffd54a; background: #4a2a1a; box-shadow: 0 0 12px rgba(255,213,74,.5); }
+  .fdesc { width: min(90vw, 360px); font-size: 15px; color: #ffe9c7; text-align: center; min-height: 40px; line-height: 1.4; }
+  .btn {
+    padding: 14px 26px; font-family: "Press Start 2P", monospace; font-size: 12px;
+    background: #ff8a4c; color: #1b0f1f; border: none; border-radius: 6px; cursor: pointer;
+    box-shadow: 0 5px 0 #b44f1f;
+  }
+  .btn:active { transform: translateY(3px); box-shadow: 0 2px 0 #b44f1f; }
+  .btn:disabled { opacity: .5; cursor: default; }
+  .err { color: #ff8a8a; font-size: 14px; min-height: 18px; text-align: center; width: min(90vw, 360px); }
+  .final { font-family: "Press Start 2P", monospace; font-size: 13px; line-height: 2; text-align: center; color: #fff; }
+  .final .big { font-size: 22px; color: #ffd54a; }
+  .status { font-size: 15px; color: #ffe9c7; text-align: center; min-height: 20px; }
+  .rank-title { font-family: "Press Start 2P", monospace; font-size: 12px; color: #ffd54a; margin-top: 8px; }
+  .rank {
+    list-style: decimal; width: min(90vw, 420px); max-height: 36vh; overflow-y: auto; margin: 0;
+    padding: 10px 14px 10px 36px; background: rgba(0,0,0,.35); border: 2px solid #4a2a6e; border-radius: 6px;
+    font-size: 15px; line-height: 1.7;
+  }
+  .rank li { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+</style>
+</head>
+<body>
+
+<canvas id="c"></canvas>
+<div class="scan"></div>
+
+<!-- Tela inicial -->
+<div id="menu" class="overlay">
+  <h1 class="title">Pescaria<br>Milagrosa</h1>
+  <div class="lbl">Seu nome de pescador</div>
+  <input id="name" maxlength="16" placeholder="Ex.: Cristão" autocomplete="off">
+  <div class="lbl">Escolha seu pescador</div>
+  <div id="fishermen" class="fishermen"></div>
+  <div id="fdesc" class="fdesc"></div>
+  <button id="start" class="btn">Começar</button>
+  <div id="err" class="err"></div>
+  <div class="rank-title">Ranking</div>
+  <ol id="rank-menu" class="rank"></ol>
+</div>
+
+<!-- Fim de jogo -->
+<div id="over" class="overlay hidden">
+  <h2 class="title small">Fim de jogo</h2>
+  <div id="final" class="final"></div>
+  <div id="status" class="status"></div>
+  <button id="again" class="btn">Jogar de novo</button>
+  <div class="rank-title">Ranking</div>
+  <ol id="rank-over" class="rank"></ol>
+</div>
+
+<script>
+(() => {
+  // ---------- Configuração (deve bater com o servidor) ----------
+  const MATCH_SECONDS = 60;
+  const MIN_SPAWN_GAP = 0.9;
+  const FISH_LIFE = 2.5;
+  const BASE_TOL = 6;           // tolerância da fisgada crítica (px lógicos)
+
+  const SPECIES = [
+    { name: 'Sardinha',              pts: 10,  w: 40, clicks: 1, escape: 10, size: 14, color: '#c9d6e3' },
+    { name: 'Tilápia',               pts: 25,  w: 28, clicks: 2, escape: 14, size: 18, color: '#8fb8a8' },
+    { name: 'Carpa',                 pts: 50,  w: 18, clicks: 3, escape: 18, size: 24, color: '#e0a458' },
+    { name: 'Robalo',                pts: 80,  w: 10, clicks: 4, escape: 22, size: 28, color: '#5f7fa8' },
+    { name: 'Peixe Dourado dos 153', pts: 150, w: 4,  clicks: 6, escape: 30, size: 34, color: '#ffd54a', gold: true },
+  ];
+
+  const FISHERMEN = {
+    'Pedro': { color: '#c0392b', desc: 'Linha resistente: a barra de fuga sobe 30% mais devagar.' },
+    'Tiago': { color: '#2c7fb8', desc: 'Olho de pescador: +15% de pontos em todas as fisgadas.' },
+    'João':  { color: '#8e44ad', desc: 'Reflexo rápido: a janela do anel dourado é 60% maior.' },
+    'André': { color: '#27ae60', desc: 'Mão firme: cada clique esvazia mais a barra de fuga.' },
+  };
+
+  const TAU = Math.PI * 2;
+  const $ = (id) => document.getElementById(id);
+
+  // ---------- Canvas responsivo ----------
+  const cv = $('c');
+  const ctx = cv.getContext('2d');
+  let W = 960, H = 540, U = 1, DPR = 1, WATER = 270;
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 2);
+    W = window.innerWidth;
+    H = window.innerHeight;
+    cv.width = Math.round(W * DPR);
+    cv.height = Math.round(H * DPR);
+    cv.style.width = W + 'px';
+    cv.style.height = H + 'px';
+    U = Math.min(1.5, Math.max(0.8, W / 620)); // escala dos elementos
+    WATER = H * 0.5;
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  // ---------- Estado ----------
+  let state = 'menu';                 // menu | playing | over
+  let player = { name: '', fisherman: '' };
+  let ticket = null;
+  let timeLeft = MATCH_SECONDS, score = 0, catches = 0;
+  let fish = null, spawnCD = 0.5, floats = [];
+  let t = 0, phase = 0;
+  let selectedFisher = '';
+
+  // ---------- Som simples ----------
+  let audio = null;
+  function beep(freq, dur = 0.08, type = 'square') {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audio.createOscillator(), g = audio.createGain();
+      o.type = type; o.frequency.value = freq; g.gain.value = 0.05;
+      o.connect(g); g.connect(audio.destination);
+      o.start(); o.stop(audio.currentTime + dur);
+    } catch (e) { /* sem áudio */ }
+  }
+
+  // ---------- Cenário ----------
+  function ridge(base, amp, color, seed, step) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, WATER);
+    for (let x = 0; x <= W + step; x += step) {
+      const y = base - amp * (0.55 + 0.45 * Math.sin(x * 0.009 + seed))
+                     - amp * 0.35 * Math.sin(x * 0.023 + seed * 1.7);
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(W, WATER);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawScene() {
+    // céu
+    const sky = ctx.createLinearGradient(0, 0, 0, WATER);
+    sky.addColorStop(0, '#2a1248');
+    sky.addColorStop(0.45, '#b8435a');
+    sky.addColorStop(0.8, '#ff8a4c');
+    sky.addColorStop(1, '#ffd27a');
+    ctx.fillStyle = sky;
+    ctx.fillRect(0, 0, W, WATER + 1);
+
+    // sol e brilho
+    const sx = W * 0.72, sy = WATER - 40 * U;
+    const glow = ctx.createRadialGradient(sx, sy, 10, sx, sy, 220 * U);
+    glow.addColorStop(0, 'rgba(255,240,180,0.85)');
+    glow.addColorStop(1, 'rgba(255,240,180,0)');
+    ctx.fillStyle = glow;
+    ctx.fillRect(0, 0, W, WATER + 1);
+    ctx.fillStyle = '#fff1b8';
+    ctx.beginPath(); ctx.arc(sx, sy, 46 * U, 0, TAU); ctx.fill();
+
+    // montanhas
+    ridge(WATER - 10 * U, 130 * U, '#4a2a5e', 1, 12);
+    ridge(WATER - 4 * U, 70 * U, '#2b1a46', 3, 10);
+
+    // mar
+    const lake = ctx.createLinearGradient(0, WATER, 0, H);
+    lake.addColorStop(0, '#f5a35c');
+    lake.addColorStop(0.35, '#a4506a');
+    lake.addColorStop(1, '#1d1538');
+    ctx.fillStyle = lake;
+    ctx.fillRect(0, WATER, W, H - WATER);
+
+    // reflexo do sol na água
+    for (let i = 0; i < 14; i++) {
+      const y = WATER + 6 * U + i * ((H - WATER) / 15);
+      const w = (80 - i * 4) * U;
+      ctx.fillStyle = 'rgba(255,236,160,0.3)';
+      ctx.fillRect(sx - w / 2 + Math.sin(t * 1.5 + i) * 8 * U, y, w, 4 * U);
+    }
+
+    // ondinhas
+    ctx.strokeStyle = 'rgba(255,255,255,0.12)';
+    ctx.lineWidth = 2 * U;
+    for (let i = 0; i < 9; i++) {
+      const y = WATER + 20 * U + i * 28 * U + (H * 0.05);
+      const x = ((t * 30 * U + i * 140 * U) % (W + 120)) - 60;
+      ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + 40 * U, y); ctx.stroke();
+    }
+  }
+
+  function drawBoat() {
+    const bx = W * 0.16;
+    const by = WATER + 70 * U + Math.sin(t * 1.8) * 3 * U;
+    const fisherColor = (FISHERMEN[player.fisherman] || {}).color || '#e67e22';
+
+    // mastro
+    ctx.strokeStyle = '#3a1d10';
+    ctx.lineWidth = 4 * U;
+    ctx.beginPath();
+    ctx.moveTo(bx - 10 * U, by - 6 * U);
+    ctx.lineTo(bx - 10 * U, by - 120 * U);
+    ctx.stroke();
+
+    // casco
+    ctx.fillStyle = '#6b3a22';
+    ctx.beginPath();
+    ctx.moveTo(bx - 90 * U, by - 12 * U);
+    ctx.lineTo(bx + 90 * U, by - 12 * U);
+    ctx.lineTo(bx + 62 * U, by + 16 * U);
+    ctx.lineTo(bx - 62 * U, by + 16 * U);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = '#8c5530';
+    ctx.fillRect(bx - 90 * U, by - 16 * U, 180 * U, 6 * U);
+
+    // pescador
+    const fx = bx + 18 * U, fy = by - 12 * U;
+    ctx.fillStyle = fisherColor;
+    ctx.fillRect(fx - 8 * U, fy - 34 * U, 16 * U, 26 * U);
+    ctx.fillStyle = '#e8b98a';
+    ctx.beginPath(); ctx.arc(fx, fy - 42 * U, 8 * U, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#2b1a10';
+    ctx.fillRect(fx - 10 * U, fy - 50 * U, 20 * U, 5 * U);
+
+    // vara e linha
+    const tipX = fx + 50 * U, tipY = fy - 78 * U;
+    ctx.strokeStyle = '#e8d6a0';
+    ctx.lineWidth = 3 * U;
+    ctx.beginPath(); ctx.moveTo(fx + 4 * U, fy - 30 * U); ctx.lineTo(tipX, tipY); ctx.stroke();
+
+    let ex = W * 0.16 + 130 * U, ey = WATER + 30 * U;
+    if (fish && fish.hooked) { ex = fish.x; ey = fish.y; }
+    ctx.strokeStyle = 'rgba(255,255,255,0.75)';
+    ctx.lineWidth = 1.5 * U;
+    ctx.beginPath(); ctx.moveTo(tipX, tipY); ctx.lineTo(ex, ey); ctx.stroke();
+
+    if (!(fish && fish.hooked)) {
+      ctx.fillStyle = '#e74c3c';
+      ctx.beginPath(); ctx.arc(ex, ey, 4 * U, 0, TAU); ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath(); ctx.arc(ex, ey - 4 * U, 2.5 * U, 0, TAU); ctx.fill();
+    }
+
+    // nome do pescador
+    if (player.fisherman) {
+      ctx.fillStyle = '#fff';
+      ctx.font = `${Math.round(9 * U)}px "Press Start 2P", monospace`;
+      ctx.textAlign = 'center';
+      ctx.fillText(player.fisherman, bx, by - 132 * U);
+    }
+  }
+
+  // ---------- Peixes ----------
+  function pickSpecies() {
+    const total = SPECIES.reduce((s, sp) => s + sp.w, 0);
+    let r = Math.random() * total;
+    for (const sp of SPECIES) {
+      r -= sp.w;
+      if (r <= 0) return sp;
+    }
+    return SPECIES[0];
+  }
+
+  function spawnFish() {
+    const sp = pickSpecies();
+    const dir = Math.random() < 0.5 ? -1 : 1;
+    fish = {
+      sp,
+      x: W * 0.3 + Math.random() * (W * 0.65),
+      y: WATER + 60 * U + Math.random() * (H - WATER - 110 * U),
+      vx: dir * (40 + Math.random() * 30),
+      life: FISH_LIFE,
+      hooked: false,
+      escape: 0,
+      progress: 0,
+      crit: false,
+    };
+  }
+
+  function drawFish(f) {
+    const s = f.sp.size * U;
+    ctx.save();
+    ctx.translate(f.x, f.y);
+    if (f.vx < 0) ctx.scale(-1, 1);
+    const wig = f.hooked ? Math.sin(t * 30) * 0.2 : 0;
+
+    ctx.fillStyle = f.sp.color;
+    ctx.beginPath();
+    ctx.moveTo(-s * 0.9, 0);
+    ctx.lineTo(-s * 1.5, -s * 0.6 + wig * s);
+    ctx.lineTo(-s * 1.5, s * 0.6 + wig * s);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.beginPath(); ctx.ellipse(0, 0, s, s * 0.55, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.35)';
+    ctx.beginPath(); ctx.ellipse(-s * 0.2, -s * 0.2, s * 0.5, s * 0.14, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = '#111';
+    ctx.beginPath(); ctx.arc(s * 0.55, -s * 0.1, Math.max(2, s * 0.1), 0, TAU); ctx.fill();
+
+    if (f.sp.gold) {
+      ctx.fillStyle = '#fff';
+      const sp = Math.sin(t * 8) > 0.6 ? 1 : 0;
+      if (sp) {
+        ctx.beginPath(); ctx.arc(s * 0.1, -s * 0.5, 3 * U, 0, TAU); ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  // Anéis: o azul pulsa (cresce e encolhe) em volta do peixe; o dourado é o alvo fixo
+  function goldRadius(f) { return f.sp.size * U + 12 * U; }
+
+  function drawRings(f) {
+    const gold = goldRadius(f);
+    const blue = gold + 30 * U + 30 * U * Math.cos(phase);
+    ctx.lineWidth = 3 * U;
+    ctx.strokeStyle = '#ffd54a';
+    ctx.beginPath(); ctx.arc(f.x, f.y, gold, 0, TAU); ctx.stroke();
+    ctx.strokeStyle = '#4fc3ff';
+    ctx.beginPath(); ctx.arc(f.x, f.y, blue, 0, TAU); ctx.stroke();
+  }
+
+  function isCritNow(f) {
+    const gold = goldRadius(f);
+    const blue = gold + 30 * U + 30 * U * Math.cos(phase);
+    const tol = BASE_TOL * U * (player.fisherman === 'João' ? 1.6 : 1);
+    return Math.abs(blue - gold) <= tol;
+  }
+
+  function drawHookBars(f) {
+    const s = f.sp.size * U;
+    const bw = 80 * U, bh = 8 * U;
+    const bx = f.x - bw / 2, by = f.y - (s + 34 * U);
+    const prog = Math.min(1, f.progress / f.sp.clicks);
+    ctx.font = `${Math.round(8 * U)}px "Press Start 2P", monospace`;
+    ctx.textAlign = 'left';
+    ctx.fillStyle = 'rgba(0,0,0,.6)';
+    ctx.fillRect(bx - 2, by - 2, bw + 4, bh + 4);
+    ctx.fillStyle = '#7CFC00';
+    ctx.fillRect(bx, by, bw * prog, bh);
+    ctx.fillStyle = 'rgba(0,0,0,.6)';
+    ctx.fillRect(bx - 2, by + bh + 6 * U, bw + 4, bh + 4);
+    ctx.fillStyle = '#ff4d4d';
+    ctx.fillRect(bx, by + bh + 8 * U, bw * (f.escape / 100), bh);
+    ctx.fillStyle = '#fff';
+    ctx.fillText('FISGA', bx, by - 6 * U);
+    ctx.fillText('FUGA', bx, by + bh + 4 * U - 2 * U + 14 * U - 14 * U);
+  }
+
+  // ---------- Textos flutuantes ----------
+  function addFloat(text, x, y, color) {
+    floats.push({ text, x, y, life: 1, color });
+  }
+
+  function drawFloats() {
+    ctx.textAlign = 'center';
+    ctx.font = `${Math.round(12 * U)}px "Press Start 2P", monospace`;
+    for (const f of floats) {
+      ctx.globalAlpha = Math.max(0, f.life);
+      ctx.fillStyle = f.color;
+      ctx.fillText(f.text, f.x, f.y);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // ---------- HUD ----------
+  function drawHUD() {
+    ctx.fillStyle = 'rgba(0,0,0,.4)';
+    ctx.fillRect(0, 0, W, 46 * U);
+    ctx.textBaseline = 'middle';
+    ctx.font = `${Math.round(11 * U)}px "Press Start 2P", monospace`;
+    ctx.fillStyle = '#fff';
+    ctx.textAlign = 'left';
+    ctx.fillText(player.name, 12 * U, 23 * U);
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ffd54a';
+    ctx.fillText(String(Math.round(score)).padStart(5, '0'), W / 2, 23 * U);
+    ctx.textAlign = 'right';
+    ctx.fillStyle = timeLeft < 10 ? '#ff6b6b' : '#fff';
+    ctx.fillText(Math.ceil(timeLeft) + 's', W - 12 * U, 23 * U);
+    ctx.textBaseline = 'alphabetic';
+  }
+
+  // ---------- Lógica ----------
+  function critEscapeDrain() {
+    return player.fisherman === 'André' ? 18 : 12;
+  }
+
+  function escapeRate(f) {
+    return f.sp.escape * (player.fisherman === 'Pedro' ? 0.7 : 1);
+  }
+
+  function catchFish(f) {
+    const mult = player.fisherman === 'Tiago' ? 1.15 : 1;
+    const pts = Math.round(f.sp.pts * (f.crit ? 2 : 1) * mult);
+    score += pts;
+    catches += 1;
+    addFloat('+' + pts, f.x, f.y - 20 * U, '#fff27a');
+    beep(f.sp.gold ? 990 : 760, 0.12);
+    fish = null;
+    spawnCD = MIN_SPAWN_GAP + Math.random() * 0.3;
+  }
+
+  function handleClick(x, y) {
+    if (state !== 'playing' || !fish) return;
+    const f = fish;
+    const hitR = Math.max(34, f.sp.size * U + 20 * U);
+    if (Math.hypot(x - f.x, y - f.y) > hitR) return;
+
+    const crit = isCritNow(f);
+    if (!f.hooked) {
+      f.hooked = true;
+      f.escape = 0;
+      beep(520, 0.05);
+    }
+    f.progress += crit ? 2 : 1;
+    if (crit) {
+      f.crit = true;
+      addFloat('CRÍTICO!', f.x, f.y - (f.sp.size * U + 40 * U), '#4fc3ff');
+    }
+    f.escape = Math.max(0, f.escape - critEscapeDrain());
+
+    if (f.progress >= f.sp.clicks) catchFish(f);
+  }
+
+  function update(dt) {
+    timeLeft -= dt;
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      endGame();
+      return;
+    }
+    phase += dt * 4;
+
+    if (!fish) {
+      spawnCD -= dt;
+      if (spawnCD <= 0) spawnFish();
+    } else if (!fish.hooked) {
+      fish.life -= dt;
+      fish.x += fish.vx * U * dt;
+      const minX = W * 0.3, maxX = W - 40 * U;
+      if (fish.x < minX || fish.x > maxX) {
+        fish.vx *= -1;
+        fish.x = Math.max(minX, Math.min(maxX, fish.x));
+      }
+      if (fish.life <= 0) {
+        fish = null;
+        spawnCD = MIN_SPAWN_GAP + Math.random() * 0.3;
+      }
+    } else {
+      fish.escape += escapeRate(fish) * dt;
+      if (fish.escape >= 100) {
+        addFloat('ESCAPOU!', fish.x, fish.y - 30 * U, '#ff6b6b');
+        beep(180, 0.2, 'sawtooth');
+        fish = null;
+        spawnCD = MIN_SPAWN_GAP + Math.random() * 0.3;
+      }
+    }
+
+    for (const f of floats) { f.life -= dt; f.y -= 30 * U * dt; }
+    floats = floats.filter((f) => f.life > 0);
+  }
+
+  // ---------- Loop ----------
+  let last = 0;
+  function frame(ts) {
+    const dt = Math.min(0.05, (ts - last) / 1000 || 0);
+    last = ts;
+    t += dt;
+    if (state === 'playing') update(dt);
+    render();
+    requestAnimationFrame(frame);
+  }
+
+  function render() {
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+    drawScene();
+    if (fish && state === 'playing') drawFish(fish);
+    if (fish && state === 'playing' && !fish.hooked) drawRings(fish);
+    if (fish && state === 'playing' && fish.hooked) { drawRings(fish); drawHookBars(fish); }
+    drawBoat();
+    drawFloats();
+    if (state === 'playing') drawHUD();
+  }
+
+  // ---------- Telas ----------
+  function show(id) {
+    for (const el of ['menu', 'over']) $(el).classList.toggle('hidden', el !== id);
+  }
+
+  function resetGame() {
+    timeLeft = MATCH_SECONDS;
+    score = 0;
+    catches = 0;
+    fish = null;
+    spawnCD = 0.5;
+    floats = [];
+    state = 'playing';
+    show(null);
+  }
+
+  function endGame() {
+    state = 'over';
+    fish = null;
+    const fin = $('final');
+    fin.innerHTML = '';
+    const a = document.createElement('div'); a.textContent = `${player.name} · ${player.fisherman}`;
+    const b = document.createElement('div'); b.className = 'big'; b.textContent = `${Math.round(score)} pts`;
+    const c = document.createElement('div'); c.textContent = `${catches} peixes fisgados`;
+    fin.append(a, b, c);
+    $('again').disabled = true;
+    show('over');
+    submitScore();
+  }
+
+  async function submitScore() {
+    const st = $('status');
+    st.textContent = 'Enviando pontuação...';
+    if (!ticket) {
+      st.textContent = 'Partida já enviada.';
+      $('again').disabled = false;
+      return;
+    }
+    try {
+      const r = await fetch('/api/match/finish', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ticket,
+          username: player.name,
+          fisherman: player.fisherman,
+          score: Math.round(score),
+          catches,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Erro desconhecido');
+      st.textContent = `Pontuação salva! Você está em #${d.position} no ranking.`;
+    } catch (e) {
+      st.textContent = 'Não foi possível salvar: ' + e.message;
+    } finally {
+      ticket = null;
+      $('again').disabled = false;
+    }
+  }
+
+  function showErr(msg) { $('err').textContent = msg; }
+
+  async function startMatch() {
+    const name = $('name').value.trim().replace(/\s+/g, ' ');
+    if (!/^[\p{L}\p{N} _-]{1,16}$/u.test(name)) {
+      return showErr('Use de 1 a 16 letras, números, espaços, _ ou -.');
+    }
+    if (!selectedFisher) return showErr('Escolha um pescador.');
+
+    showErr('');
+    $('start').disabled = true;
+    try {
+      const r = await fetch('/api/match/start', { method: 'POST' });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || 'Erro ao iniciar.');
+      ticket = d.ticket;
+    } catch (e) {
+      showErr(e.message || 'Sem conexão com o servidor.');
+      $('start').disabled = false;
+      return;
+    }
+    $('start').disabled = false;
+    player = { name, fisherman: selectedFisher };
+    resetGame();
+  }
+
+  function buildFishermen() {
+    const box = $('fishermen');
+    for (const name of Object.keys(FISHERMEN)) {
+      const b = document.createElement('button');
+      b.className = 'fbtn';
+      b.textContent = name;
+      b.addEventListener('click', () => {
+        selectedFisher = name;
+        for (const el of box.children) el.classList.toggle('sel', el === b);
+        $('fdesc').textContent = FISHERMEN[name].desc;
+      });
+      box.appendChild(b);
+    }
+  }
+
+  function renderRanking(list) {
+    for (const id of ['rank-menu', 'rank-over']) {
+      const ol = $(id);
+      ol.innerHTML = '';
+      if (!list.length) {
+        const li = document.createElement('li');
+        li.textContent = 'Ainda sem pontuações.';
+        ol.appendChild(li);
+      }
+      for (const r of list) {
+        const li = document.createElement('li');
+        li.textContent = `${r.username} (${r.fisherman}) — ${r.score}`;
+        ol.appendChild(li);
+      }
+    }
+  }
+
+  function connectRanking() {
+    fetch('/api/ranking').then((r) => r.json()).then(renderRanking).catch(() => {});
+    const es = new EventSource('/api/ranking/stream');
+    es.onmessage = (e) => renderRanking(JSON.parse(e.data));
+  }
+
+  // ---------- Eventos ----------
+  cv.addEventListener('pointerdown', (e) => {
+    if (state !== 'playing') return;
+    e.preventDefault();
+    handleClick(e.clientX, e.clientY);
+  }, { passive: false });
+
+  $('start').addEventListener('click', startMatch);
+  $('name').addEventListener('keydown', (e) => { if (e.key === 'Enter') startMatch(); });
+  $('again').addEventListener('click', () => {
+    ticket = null;
+    state = 'menu';
+    show('menu');
+    $('err').textContent = '';
+  });
+
+  buildFishermen();
+  connectRanking();
+  show('menu');
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
